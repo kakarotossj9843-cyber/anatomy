@@ -7,53 +7,46 @@ import { kitScript } from "../../scripts/inline-kit.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const theme = process.argv.includes("--light") ? "light" : "dark";
 
-const WIDTH = 540;
-const HEIGHT = 640;
+// ── Destructure kit so function bodies work as browser globals too ─────────────
+const {
+  fitProjection, boxCorners, iso, depthOf, haloOf, ring, sideArc, segment,
+  coil, slabOf, cylinder, extrude, figureSvg, plateHtml, pageHtml,
+  topMatrix, sideMatrix, faceTextSvg, planOutline, insetPlan,
+  solidSvg: S, lineSvg: L2, dotsSvg: D, corners, roundedPlan,
+} = k;
 
-// ── Motor geometry ─────────────────────────────────────────────────────────────
-// Vertical motor, axis along z. All radii and positions in world units (≈mm at 1:1).
-const MX = 0, MY = 0;          // motor center in x-y
-
-const R_OUTER  = 28;            // stator shell outer radius
-const R_INNER  = 23;            // stator shell inner wall
-const R_MAGNET = 19;            // magnet inner face (air-gap side)
-const R_ROTOR  = 15;            // rotor outer radius
-const R_SHAFT  = 3.2;           // shaft radius
-const R_COMM   = 9.5;           // commutator radius
-const R_BEARING = 7.5;          // bearing block radius
-
+// ── Geometry constants (injected into browser too) ────────────────────────────
+const WIDTH = 540, HEIGHT = 640;
+const MX = 0, MY = 0;
+const R_OUTER = 28, R_INNER = 23, R_MAGNET = 19, R_ROTOR = 15;
+const R_SHAFT = 3.2, R_COMM = 9.5, R_BEARING = 7.5;
 const PLATE   = { x: -78, y: -78, w: 156, d: 156, r: 10 };
-const PLATE_H = 12;
-const FOOT_H  = 5;
+const PLATE_H = 12, FOOT_H = 5;
+const Z_BOT = 12, Z_TOP = 92, H_MOTOR = Z_TOP - Z_BOT;
+const Z_SHAFT_TOP = 122, Z_PULLEY = Z_TOP + 18;
+const R_AVG_MAG   = (R_MAGNET + R_INNER) / 2;
+const Z_MID_MOTOR = Z_BOT + 4 + (H_MOTOR - 8) / 2;
 
-const Z_BOT    = PLATE_H;       // 12  motor body bottom
-const Z_TOP    = 92;            // motor body top
-const H_MOTOR  = Z_TOP - Z_BOT; // 80
-const Z_SHAFT_TOP = 122;        // shaft tip above motor
-const Z_PULLEY = Z_TOP + 18;    // output pulley
+// Scene corner cloud (used by fitProjection)
+function sceneCorners(az) {
+  return [
+    ...boxCorners(PLATE, -PLATE_H - FOOT_H, 0),
+    [R_OUTER + 20, MY, Z_BOT + 15],
+    [-R_OUTER - 15, MY, Z_BOT + 15],
+    [MX, R_OUTER + 15, Z_BOT + 15],
+    [MX, -R_OUTER - 15, Z_BOT + 15],
+    [R_OUTER, R_OUTER, Z_SHAFT_TOP + 6],
+    [-R_OUTER, -R_OUTER, Z_SHAFT_TOP + 6],
+  ];
+}
 
-// ── Helpers ────────────────────────────────────────────────────────────────────
-const P = k.fitProjection(
-  [
-    ...k.boxCorners(PLATE, -PLATE_H - FOOT_H, 0),
-    [R_OUTER + 20, MY, Z_BOT + 15],           // terminal box right extent
-    [-R_OUTER - 15, MY, Z_BOT + 15],          // brush holder left extent
-    [MX, R_OUTER + 15, Z_BOT + 15],           // brush holder back extent
-    [MX, -R_OUTER - 15, Z_BOT + 15],          // brush holder front extent
-    [R_OUTER, R_OUTER, Z_SHAFT_TOP + 6],      // top-back
-    [-R_OUTER, -R_OUTER, Z_SHAFT_TOP + 6],    // top-front
-  ],
-  WIDTH,
-  HEIGHT,
-  { pad: 36, azimuth: 44 },
-);
+function computeP(azimuth, elevation = 30) {
+  return fitProjection(sceneCorners(azimuth), WIDTH, HEIGHT, { pad: 36, azimuth, elevation });
+}
 
-const at = (pt) => k.iso(pt, P);
-const S  = (paths, style)   => k.solidSvg(paths, style);
-const L2 = (d, style)       => k.lineSvg(d, style);
-const D  = (pts, style)     => k.dotsSvg(pts, style);
+const P0 = computeP(44);
 
-// Build a closed 2-D ring segment in the x-y plane (arc slice of a hollow cylinder)
+// ── Helper ────────────────────────────────────────────────────────────────────
 function arcRing2D(r_inner, r_outer, a_from, a_to, steps = 18) {
   const pts = [];
   for (let i = 0; i <= steps; i++) {
@@ -67,166 +60,154 @@ function arcRing2D(r_inner, r_outer, a_from, a_to, steps = 18) {
   return pts;
 }
 
-// ── Drawing functions ──────────────────────────────────────────────────────────
+// ── Draw functions (all accept P explicitly; use destructured globals) ─────────
 
-function plate() {
-  const out = [`<path class="iso-halo" d="${k.haloOf(PLATE, -PLATE_H - FOOT_H, PLATE_H, P)}"/>`];
-  const feetCorners = k.corners(PLATE, 22);
-  feetCorners.sort((a, b) => k.depthOf([a[0], a[1], 0], P) - k.depthOf([b[0], b[1], 0], P));
+function drawPlate(P) {
+  const out = [`<path class="iso-halo" d="${haloOf(PLATE, -PLATE_H - FOOT_H, PLATE_H, P)}"/>`];
+  const feetCorners = corners(PLATE, 22);
+  feetCorners.sort((a, b) => depthOf([b[0], b[1], 0], P) - depthOf([a[0], a[1], 0], P));
   for (const [x, y] of feetCorners) {
-    out.push(S(k.cylinder(x, y, 7, -PLATE_H - FOOT_H, 1.6, P, 28), { tone: "lo" }));
-    out.push(S(k.cylinder(x, y, 5.4, -PLATE_H - FOOT_H + 1.6, FOOT_H - 1.6, P, 28), { tone: "mid" }));
+    out.push(S(cylinder(x, y, 7, -PLATE_H - FOOT_H, 1.6, P, 28), { tone: "lo" }));
+    out.push(S(cylinder(x, y, 5.4, -PLATE_H - FOOT_H + 1.6, FOOT_H - 1.6, P, 28), { tone: "mid" }));
   }
-  out.push(S(k.slabOf(PLATE, -PLATE_H, PLATE_H, P, 8, 1.6), { tone: "mid" }));
-  out.push(L2(k.planOutline(k.insetPlan(PLATE, 5), 0, P), { tone: "lo" }));
-  return out.join("");
+  out.push(S(slabOf(PLATE, -PLATE_H, PLATE_H, P, 8, 1.6), { tone: "mid" }));
+  out.push(L2(planOutline(insetPlan(PLATE, 5), 0, P), { tone: "lo" }));
+  return `<g data-comp="plate">${out.join("")}</g>`;
 }
 
-function statorShell() {
-  const out = [];
-  // Ghost cylinder: draw outlines only (see-through casing)
-  // Top circle
-  out.push(L2(k.ring(MX, MY, R_OUTER, Z_TOP, P, 48), { tone: "mid" }));
-  // Bottom: visible front arc
-  out.push(L2(k.sideArc(MX, MY, R_OUTER, Z_BOT, P, 32), { tone: "mid" }));
-  // Silhouette lines
+function drawStatorShell(P) {
   const sinA = Math.sin(P.azimuth * Math.PI / 180);
   const cosA = Math.cos(P.azimuth * Math.PI / 180);
   const sx1 = [-sinA * R_OUTER, cosA * R_OUTER];
   const sx2 = [sinA * R_OUTER, -cosA * R_OUTER];
-  for (const [lx, ly] of [sx1, sx2]) {
-    out.push(L2(k.segment([lx, ly, Z_BOT], [lx, ly, Z_TOP], P), { tone: "mid" }));
-  }
-  // Inner wall top circle (hints at shell thickness)
-  out.push(L2(k.ring(MX, MY, R_INNER, Z_TOP, P, 48), { tone: "lo" }));
-  return out.join("");
+  return `<g data-comp="stator" class="em-ghost-stator">
+    ${L2(ring(MX, MY, R_OUTER, Z_TOP, P, 48), { tone: "mid" })}
+    ${L2(sideArc(MX, MY, R_OUTER, Z_BOT, P, 32), { tone: "mid" })}
+    ${L2(segment([sx1[0], sx1[1], Z_BOT], [sx1[0], sx1[1], Z_TOP], P), { tone: "mid" })}
+    ${L2(segment([sx2[0], sx2[1], Z_BOT], [sx2[0], sx2[1], Z_TOP], P), { tone: "mid" })}
+    ${L2(ring(MX, MY, R_INNER, Z_TOP, P, 48), { tone: "lo" })}
+  </g>`;
 }
 
-function magnets() {
-  const out = [];
-  const GAP = 0.18;  // gap at poles to separate N/S visually
-  const Z0 = Z_BOT + 4, H_MAG = H_MOTOR - 8;
-
-  // N pole: right half (x > 0), angle -π/2 to +π/2
+function drawNPole(P) {
+  const GAP = 0.18;
   const nRing = arcRing2D(R_MAGNET, R_INNER, -Math.PI / 2 + GAP, Math.PI / 2 - GAP, 20);
-  out.push(S(k.extrude(nRing, Z0, H_MAG, P, { convex: false }), { tone: "hi", crease: "lo", className: "em-n-pole" }));
+  const nLabel = faceTextSvg(
+    topMatrix([R_AVG_MAG, 0], Z_BOT + 4 + H_MOTOR - 8, P, "x"),
+    "N", { size: 5, tone: "hi", anchor: "middle" }
+  );
+  return `<g data-comp="n-pole" class="em-n-pole">
+    ${S(extrude(nRing, Z_BOT + 4, H_MOTOR - 8, P, { convex: false }), { tone: "hi", crease: "lo" })}
+    ${nLabel}
+  </g>`;
+}
 
-  // S pole: left half (x < 0), angle π/2 to 3π/2
+function drawSPole(P) {
+  const GAP = 0.18;
   const sRing = arcRing2D(R_MAGNET, R_INNER, Math.PI / 2 + GAP, 3 * Math.PI / 2 - GAP, 20);
-  out.push(S(k.extrude(sRing, Z0, H_MAG, P, { convex: false }), { tone: "lo", crease: "lo", className: "em-s-pole" }));
-
-  // N label (on top face of N pole)
-  const nLabelPos = [R_MAGNET + (R_INNER - R_MAGNET) / 2, 0]; // center of N pole, x>0
-  out.push(k.faceTextSvg(k.topMatrix(nLabelPos, Z0 + H_MAG, P, "x"), "N", { size: 5, tone: "hi", anchor: "middle" }));
-
-  // S label
-  const sLabelPos = [-(R_MAGNET + (R_INNER - R_MAGNET) / 2), 0];
-  out.push(k.faceTextSvg(k.topMatrix(sLabelPos, Z0 + H_MAG, P, "x"), "S", { size: 5, tone: "mid", anchor: "middle" }));
-
-  return out.join("");
+  const sLabel = faceTextSvg(
+    topMatrix([-R_AVG_MAG, 0], Z_BOT + 4 + H_MOTOR - 8, P, "x"),
+    "S", { size: 5, tone: "mid", anchor: "middle" }
+  );
+  return `<g data-comp="s-pole" class="em-s-pole">
+    ${S(extrude(sRing, Z_BOT + 4, H_MOTOR - 8, P, { convex: false }), { tone: "lo", crease: "lo" })}
+    ${sLabel}
+  </g>`;
 }
 
-function rotorCore() {
-  const out = [];
-  out.push(S(k.cylinder(MX, MY, R_ROTOR, Z_BOT + 8, H_MOTOR - 14, P, 32), { tone: "mid", crease: "lo" }));
-  // Lamination marks (horizontal lines on rotor side)
-  for (let z = Z_BOT + 14; z < Z_TOP - 10; z += 8) {
-    out.push(L2(k.sideArc(MX, MY, R_ROTOR, z, P, 24), { tone: "lo" }));
-  }
-  return out.join("");
+function drawRotorCore(P) {
+  const lams = [];
+  for (let z = Z_BOT + 14; z < Z_TOP - 10; z += 8)
+    lams.push(L2(sideArc(MX, MY, R_ROTOR, z, P, 24), { tone: "lo" }));
+  return `<g data-comp="rotor">
+    ${S(cylinder(MX, MY, R_ROTOR, Z_BOT + 8, H_MOTOR - 14, P, 32), { tone: "mid", crease: "lo" })}
+    ${lams.join("")}
+  </g>`;
 }
 
-function commutator() {
-  const out = [];
-  // Main commutator drum
-  out.push(S(k.cylinder(MX, MY, R_COMM, Z_BOT + 2, 8, P, 32, 0.4), { tone: "hi", crease: "lo", className: "em-commutator" }));
-  // 3 segment division lines (at 120° spacing), on top of commutator ring
-  out.push(L2(k.ring(MX, MY, R_COMM - 0.5, Z_BOT + 10, P, 32), { tone: "lo" }));
-  // Mica insulation slots (3 dark lines on the commutator drum)
-  for (let i = 0; i < 3; i++) {
+function drawCommutator(P) {
+  const slots = [0, 1, 2].map(i => {
     const a = (i / 3) * Math.PI * 2;
     const cx = MX + R_COMM * Math.cos(a), cy = MY + R_COMM * Math.sin(a);
-    out.push(L2(k.segment([cx, cy, Z_BOT + 2], [cx, cy, Z_BOT + 10], P), { tone: "lo" }));
-  }
-  return out.join("");
+    return L2(segment([cx, cy, Z_BOT + 2], [cx, cy, Z_BOT + 10], P), { tone: "lo" });
+  }).join("");
+  return `<g data-comp="commutator">
+    ${S(cylinder(MX, MY, R_COMM, Z_BOT + 2, 8, P, 32, 0.4), { tone: "hi", crease: "lo" })}
+    ${L2(ring(MX, MY, R_COMM - 0.5, Z_BOT + 10, P, 32), { tone: "lo" })}
+    ${slots}
+  </g>`;
 }
 
-function brushes() {
-  const out = [];
-  // Two brushes pressing commutator from opposite sides (along y axis)
-  for (const [sby, dir] of [[R_COMM + 2, 1], [-R_COMM - 10, -1]]) {
-    // Brush body
-    const bPlan = { x: -4, y: sby, w: 8, d: 8, r: 1.5 };
-    out.push(S(k.slabOf(bPlan, Z_BOT + 3, 7, P, 2, 0.4), { tone: "hi", crease: "lo" }));
-    // Spring holder (small cylinder behind brush)
-    out.push(S(k.cylinder(-4 + 4, sby + (dir > 0 ? 8 : -8), 2.5, Z_BOT + 4, 5, P, 16), { tone: "lo" }));
-    out.push(S(k.cylinder(4, sby + (dir > 0 ? 8 : -8), 2.5, Z_BOT + 4, 5, P, 16), { tone: "lo" }));
-    // Spring coil (simple line segment as stand-in)
-    const sc = k.coil(sby + (dir > 0 ? 8 : -4), sby + (dir > 0 ? 20 : -20), [MX, Z_BOT + 6], 2.5, 3, "y", P);
-    out.push(L2(sc.back, { tone: "faint" }));
-    out.push(L2(sc.front, { tone: "lo" }));
-    // Brush holder bracket
-    const holderPlan = { x: -7, y: sby + (dir > 0 ? 8 : -18), w: 14, d: 10, r: 1 };
-    out.push(S(k.slabOf(holderPlan, Z_BOT + 2, 3, P, 2), { tone: "lo" }));
-  }
-  return out.join("");
+function drawOneBrush(sby, dir, P) {
+  const bPlan = { x: -4, y: sby, w: 8, d: 8, r: 1.5 };
+  const springY0 = sby + (dir > 0 ? 8 : -8);
+  const springY1 = sby + (dir > 0 ? 20 : -20);
+  const sc = coil(springY0, springY1, [MX, Z_BOT + 6], 2.5, 3, "y", P);
+  const holderPlan = { x: -7, y: sby + (dir > 0 ? 8 : -18), w: 14, d: 10, r: 1 };
+  return `
+    ${S(slabOf(bPlan, Z_BOT + 3, 7, P, 2, 0.4), { tone: "hi", crease: "lo" })}
+    ${S(cylinder(-4 + 4, springY0, 2.5, Z_BOT + 4, 5, P, 16), { tone: "lo" })}
+    ${S(cylinder(4, springY0, 2.5, Z_BOT + 4, 5, P, 16), { tone: "lo" })}
+    ${L2(sc.back, { tone: "faint" })}
+    ${L2(sc.front, { tone: "lo" })}
+    ${S(slabOf(holderPlan, Z_BOT + 2, 3, P, 2), { tone: "lo" })}
+  `;
 }
 
-function shaft() {
-  const out = [];
-  // Main shaft through the entire motor (long cylinder, looks like a rod)
-  out.push(S(k.cylinder(MX, MY, R_SHAFT, Z_BOT - 10, Z_SHAFT_TOP - Z_BOT + 10, P, 20), { tone: "hi", lit: true, crease: "none" }));
-  // Output end keyway notch hint
-  out.push(L2(k.segment([MX + R_SHAFT, MY, Z_TOP + 6], [MX + R_SHAFT, MY, Z_TOP + 15], P), { tone: "lo" }));
-  out.push(L2(k.segment([MX - R_SHAFT, MY, Z_TOP + 6], [MX - R_SHAFT, MY, Z_TOP + 15], P), { tone: "lo" }));
-  return out.join("");
+const BRUSH_BACK_Y  =  R_COMM + 2;
+const BRUSH_FRONT_Y = -R_COMM - 10;
+
+function drawBrushes(P) {
+  const dBack  = depthOf([0, BRUSH_BACK_Y,  Z_BOT + 6], P);
+  const dFront = depthOf([0, BRUSH_FRONT_Y, Z_BOT + 6], P);
+  const backFirst = dBack > dFront;
+  const b1 = `<g data-comp="brushes">${drawOneBrush(BRUSH_BACK_Y, 1, P)}</g>`;
+  const b2 = `<g data-comp="brushes">${drawOneBrush(BRUSH_FRONT_Y, -1, P)}</g>`;
+  return backFirst ? b1 + b2 : b2 + b1;
 }
 
-function bearings() {
-  const out = [];
-  // Top bearing (front side)
-  out.push(S(k.cylinder(MX, MY, R_BEARING, Z_TOP, 7, P, 24, 0.4), { tone: "lo", crease: "lo" }));
-  out.push(L2(k.ring(MX, MY, R_SHAFT + 1.5, Z_TOP + 7, P, 20), { tone: "faint" }));
-  // Bottom bearing
-  out.push(S(k.cylinder(MX, MY, R_BEARING, Z_BOT - 7, 7, P, 24, 0.4), { tone: "lo", crease: "lo" }));
-  out.push(L2(k.ring(MX, MY, R_SHAFT + 1.5, Z_BOT, P, 20), { tone: "faint" }));
-  return out.join("");
+function drawShaft(P) {
+  return `<g data-comp="shaft">
+    ${S(cylinder(MX, MY, R_SHAFT, Z_BOT - 10, Z_SHAFT_TOP - Z_BOT + 10, P, 20), { tone: "hi", lit: true, crease: "none" })}
+    ${L2(segment([MX + R_SHAFT, MY, Z_TOP + 6], [MX + R_SHAFT, MY, Z_TOP + 15], P), { tone: "lo" })}
+    ${L2(segment([MX - R_SHAFT, MY, Z_TOP + 6], [MX - R_SHAFT, MY, Z_TOP + 15], P), { tone: "lo" })}
+  </g>`;
 }
 
-function outputPulley() {
-  const out = [];
-  // Pulley (belt drive wheel on shaft top)
-  out.push(S(k.cylinder(MX, MY, 10, Z_PULLEY, 14, P, 32, 0.6), { tone: "mid", crease: "lo" }));
-  out.push(S(k.cylinder(MX, MY, 7.5, Z_PULLEY + 2, 10, P, 24), { tone: "lo" }));
-  // Belt groove marks
-  out.push(L2(k.ring(MX, MY, 10, Z_PULLEY + 7, P, 32), { tone: "lo" }));
-  out.push(L2(k.ring(MX, MY, 10, Z_PULLEY + 4, P, 32), { tone: "lo" }));
-  out.push(L2(k.ring(MX, MY, 10, Z_PULLEY + 10, P, 32), { tone: "lo" }));
-  return out.join("");
+function drawBearings(P) {
+  return `<g data-comp="bearings">
+    ${S(cylinder(MX, MY, R_BEARING, Z_TOP, 7, P, 24, 0.4), { tone: "lo", crease: "lo" })}
+    ${L2(ring(MX, MY, R_SHAFT + 1.5, Z_TOP + 7, P, 20), { tone: "faint" })}
+    ${S(cylinder(MX, MY, R_BEARING, Z_BOT - 7, 7, P, 24, 0.4), { tone: "lo", crease: "lo" })}
+    ${L2(ring(MX, MY, R_SHAFT + 1.5, Z_BOT, P, 20), { tone: "faint" })}
+  </g>`;
 }
 
-function terminalBox() {
-  const out = [];
-  // Small terminal box on the right side of the motor body
+function drawPulley(P) {
+  return `<g data-comp="pulley">
+    ${S(cylinder(MX, MY, 10, Z_PULLEY, 14, P, 32, 0.6), { tone: "mid", crease: "lo" })}
+    ${S(cylinder(MX, MY, 7.5, Z_PULLEY + 2, 10, P, 24), { tone: "lo" })}
+    ${L2(ring(MX, MY, 10, Z_PULLEY + 7, P, 32), { tone: "lo" })}
+    ${L2(ring(MX, MY, 10, Z_PULLEY + 4, P, 32), { tone: "lo" })}
+    ${L2(ring(MX, MY, 10, Z_PULLEY + 10, P, 32), { tone: "lo" })}
+  </g>`;
+}
+
+function drawTerminalBox(P) {
   const tbPlan = { x: R_OUTER - 1, y: -10, w: 16, d: 20, r: 2 };
-  out.push(S(k.slabOf(tbPlan, Z_BOT + 18, 12, P, 3, 0.5), { tone: "mid" }));
-  // + and - terminal screws
-  out.push(S(k.cylinder(R_OUTER + 4, -4, 2, Z_BOT + 28, 3, P, 16), { tone: "hi" }));
-  out.push(S(k.cylinder(R_OUTER + 4,  6, 2, Z_BOT + 28, 3, P, 16), { tone: "hi" }));
-  // Wires going to brushes (simple line segments)
-  out.push(L2(k.segment([R_OUTER + 4, -4, Z_BOT + 31], [0, R_COMM + 6, Z_BOT + 7], P), { tone: "lo", dashed: true }));
-  out.push(L2(k.segment([R_OUTER + 4,  6, Z_BOT + 31], [0, -R_COMM - 6, Z_BOT + 7], P), { tone: "lo", dashed: true }));
-  return out.join("");
+  return `<g data-comp="terminal-box">
+    ${S(slabOf(tbPlan, Z_BOT + 18, 12, P, 3, 0.5), { tone: "mid" })}
+    ${S(cylinder(R_OUTER + 4, -4, 2, Z_BOT + 28, 3, P, 16), { tone: "hi" })}
+    ${S(cylinder(R_OUTER + 4,  6, 2, Z_BOT + 28, 3, P, 16), { tone: "hi" })}
+    ${L2(segment([R_OUTER + 4, -4, Z_BOT + 31], [0, BRUSH_BACK_Y + 6, Z_BOT + 7], P), { tone: "lo", dashed: true })}
+    ${L2(segment([R_OUTER + 4,  6, Z_BOT + 31], [0, BRUSH_FRONT_Y - 6, Z_BOT + 7], P), { tone: "lo", dashed: true })}
+  </g>`;
 }
 
-// ── Top face cross-section ─────────────────────────────────────────────────────
-// SVG drawn in topMatrix coordinates (x=world_x, y=world_y) on the motor's top face.
-// Colour-coded: N pole = blue tint, S pole = red tint, coil slots = gold when energised.
+function drawCrossSection(P) {
+  const tm = topMatrix([MX, MY], Z_TOP, P, "x");
+  const GAP = 0.15;
 
-function crossSection() {
-  const tm = k.topMatrix([MX, MY], Z_TOP, P, "x");
-
-  // Helper: arc path in topMatrix coords (standard SVG, y=world_y)
   function arcPath(r_in, r_out, a0, a1, n = 18) {
     const pts = [];
     for (let i = 0; i <= n; i++) {
@@ -240,135 +221,222 @@ function crossSection() {
     return "M " + pts.join(" L ") + " Z";
   }
 
-  const GAP = 0.15;
+  const slotsSvg = [0, 1, 2].map((i) => {
+    const a = (i / 3) * Math.PI * 2;
+    const cos = Math.cos(a), sin = Math.sin(a);
+    const perp_x = -sin, perp_y = cos;
+    const rx = R_ROTOR * cos, ry = R_ROTOR * sin;
+    const len = 9, hw = 1.8;
+    const pts = [
+      [rx + perp_x * hw, ry + perp_y * hw],
+      [rx - perp_x * hw, ry - perp_y * hw],
+      [(R_ROTOR - len) * cos - perp_x * hw, (R_ROTOR - len) * sin - perp_y * hw],
+      [(R_ROTOR - len) * cos + perp_x * hw, (R_ROTOR - len) * sin + perp_y * hw],
+    ].map((p) => p.map((v) => v.toFixed(2)).join(",")).join(" L ");
+    return `<path class="em-slot em-slot-${i}" d="M ${pts} Z"/>`;
+  }).join("");
 
-  // 3 rotor coil slots, as rectangles aligned radially (defined once; JS rotates group)
-  const slotsSvg = [0, 1, 2]
-    .map((i) => {
-      const a = (i / 3) * Math.PI * 2;
-      const cos = Math.cos(a), sin = Math.sin(a);
-      const perp_x = -sin, perp_y = cos;
-      const rx = R_ROTOR * cos, ry = R_ROTOR * sin;
-      const len = 9, hw = 1.8;
-      const pts = [
-        [rx + perp_x * hw, ry + perp_y * hw],
-        [rx - perp_x * hw, ry - perp_y * hw],
-        [(R_ROTOR - len) * cos - perp_x * hw, (R_ROTOR - len) * sin - perp_y * hw],
-        [(R_ROTOR - len) * cos + perp_x * hw, (R_ROTOR - len) * sin + perp_y * hw],
-      ]
-        .map((p) => p.map((v) => v.toFixed(2)).join(","))
-        .join(" L ");
-      return `<path class="em-slot em-slot-${i}" d="M ${pts} Z"/>`;
-    })
-    .join("");
-
-  return `<g transform="${tm}" class="em-xsec">
-    <!-- stator inner wall -->
+  return `<g data-comp="cross-section" transform="${tm}" class="em-xsec">
     <circle r="${R_INNER}" class="em-xsec-wall"/>
-    <!-- N pole (x > 0 side) -->
     <path d="${arcPath(R_MAGNET, R_INNER, -Math.PI / 2 + GAP, Math.PI / 2 - GAP)}" class="em-xsec-n"/>
-    <!-- S pole (x < 0 side) -->
     <path d="${arcPath(R_MAGNET, R_INNER, Math.PI / 2 + GAP, 3 * Math.PI / 2 - GAP)}" class="em-xsec-s"/>
-    <!-- air gap circle -->
     <circle r="${R_MAGNET}" class="em-xsec-gap"/>
-    <!-- rotor (rotating group, JS sets transform) -->
     <g class="em-rotor-group">
       <circle r="${R_ROTOR}" class="em-xsec-rotor"/>
       ${slotsSvg}
     </g>
-    <!-- shaft centre -->
     <circle r="${R_SHAFT}" class="em-xsec-shaft"/>
-    <!-- N / S labels -->
     <text x="${((R_MAGNET + R_INNER) / 2).toFixed(1)}" y="1" class="em-xsec-label em-xsec-nlabel">N</text>
     <text x="${(-(R_MAGNET + R_INNER) / 2).toFixed(1)}" y="1" class="em-xsec-label em-xsec-slabel">S</text>
   </g>`;
 }
 
-// ── Painter's order helper ─────────────────────────────────────────────────────
-// N pole (x>0) is deeper (farther from viewer at azimuth 44°) than S pole (x<0).
-// Sorted depth of magnet centers: depth_N > depth_S → draw N first.
+// ── Main figure composer (depth-sorted by component group) ────────────────────
+function figure(P) {
+  const dN = depthOf([R_AVG_MAG,  0, Z_MID_MOTOR], P);
+  const dS = depthOf([-R_AVG_MAG, 0, Z_MID_MOTOR], P);
+  const dTerm  = depthOf([R_OUTER + 10, 0, Z_BOT + 24], P);
+  const dCenter = depthOf([0, 0, Z_MID_MOTOR], P);
 
-function figure() {
-  return [
-    plate(),
-    // Ghost stator (drawn before magnets so magnets appear inside it)
-    statorShell(),
-    // N pole first (further from viewer)
-    magnets(),
-    // Rotor core inside magnets
-    rotorCore(),
-    // Commutator at bottom of rotor stack
-    commutator(),
-    // Central shaft (lit, always on top of cylinder fills)
-    shaft(),
-    // Bearings sandwich the motor body
-    bearings(),
-    // Brush assemblies on the outside
-    brushes(),
-    // Terminal box on the right
-    terminalBox(),
-    // Output pulley at top of shaft
-    outputPulley(),
-    // Cross-section on the top face — drawn last to stay on top
-    crossSection(),
-  ].join("");
+  const items = [
+    { d: depthOf([0, 0, -PLATE_H], P) + 999, svg: drawPlate(P) },   // always back
+    { d: depthOf([0, 0, Z_MID_MOTOR], P) + 500, svg: drawStatorShell(P) },
+  ];
+
+  // Magnets: sort by depth (back-to-front = bigger depth first in drawing order)
+  if (dN > dS) {
+    items.push({ d: dN, svg: drawNPole(P) });
+    items.push({ d: dS, svg: drawSPole(P) });
+  } else {
+    items.push({ d: dS, svg: drawSPole(P) });
+    items.push({ d: dN, svg: drawNPole(P) });
+  }
+
+  items.push({ d: dCenter - 2, svg: drawRotorCore(P) });
+  items.push({ d: dCenter - 3, svg: drawCommutator(P) });
+  items.push({ d: dCenter + 10, svg: drawBrushes(P) });
+  items.push({ d: dCenter - 1, svg: drawShaft(P) });
+  items.push({ d: dCenter - 4, svg: drawBearings(P) });
+  items.push({ d: dTerm, svg: drawTerminalBox(P) });
+  items.push({ d: dCenter + 500, svg: drawPulley(P) });   // always front-top
+  items.push({ d: Infinity, svg: drawCrossSection(P) });  // always on top
+
+  items.sort((a, b) => b.d - a.d);
+  return items.map(i => i.svg).join("");
 }
 
+// ── Initial SVG render ─────────────────────────────────────────────────────────
 const svg = k.figureSvg({
-  width: WIDTH,
-  height: HEIGHT,
-  label:
-    "A brushed DC electric motor, cutaway view. Inside the cylindrical stator casing sit two permanent magnets: N pole on the right, S pole on the left. The rotor (armature) spins inside. At the bottom, a commutator with two brushes switches current direction each half-turn so the magnetic force always acts in the same rotational direction.",
-  body: figure(),
+  width: WIDTH, height: HEIGHT,
+  label: "Motor DC con escobillas. Corte isométrico interactivo. Arrastra para girar.",
+  body: figure(P0),
 });
 
 // ── Custom CSS ─────────────────────────────────────────────────────────────────
 const EM_CSS = `
-/* ghost stator */
 .em-xsec-wall { fill:none; stroke:var(--anatomy-mid); stroke-width:.5; }
-/* N pole: blue tint on the cross-section arc */
 .em-xsec-n { fill:var(--anatomy-blue); opacity:.18; stroke:var(--anatomy-blue); stroke-width:.4; }
-/* S pole: red tint */
 .em-xsec-s { fill:var(--anatomy-red);  opacity:.18; stroke:var(--anatomy-red);  stroke-width:.4; }
-/* air gap circle */
 .em-xsec-gap { fill:none; stroke:var(--anatomy-faint); stroke-width:.35; }
-/* rotor in cross-section */
 .em-xsec-rotor { fill:var(--anatomy-shade-1); stroke:var(--anatomy-mid); stroke-width:.5; }
-/* coil slots (gold / lit when energised, grey when inactive) */
 .em-slot { fill:var(--anatomy-shade-0); stroke:var(--anatomy-lo); stroke-width:.35; transition:fill .1s; }
 .em-slot.em-energised { fill:var(--anatomy-green); opacity:.85; stroke:var(--anatomy-green); }
-/* shaft cross-section dot */
 .em-xsec-shaft { fill:var(--anatomy-lit); stroke:none; }
-/* pole labels */
 .em-xsec-label { font-size:4.5px; font-family:var(--anatomy-mono); font-weight:700; dominant-baseline:middle; text-anchor:middle; }
 .em-xsec-nlabel { fill:var(--anatomy-blue); }
 .em-xsec-slabel { fill:var(--anatomy-red); }
-/* 3-D pole tint overrides */
-.em-n-pole.iso-solid > .iso-fill  { fill:color-mix(in srgb,var(--anatomy-paper) 60%,var(--anatomy-blue) 40%); }
-.em-n-pole.iso-solid > .iso-top   { fill:color-mix(in srgb,var(--anatomy-top)   60%,var(--anatomy-blue) 40%); }
-.em-s-pole.iso-solid > .iso-fill  { fill:color-mix(in srgb,var(--anatomy-paper) 60%,var(--anatomy-red)  40%); }
-.em-s-pole.iso-solid > .iso-top   { fill:color-mix(in srgb,var(--anatomy-top)   60%,var(--anatomy-red)  40%); }
+.em-n-pole .iso-solid .iso-fill  { fill:color-mix(in srgb,var(--anatomy-paper) 60%,var(--anatomy-blue) 40%); }
+.em-n-pole .iso-solid .iso-top   { fill:color-mix(in srgb,var(--anatomy-top)   60%,var(--anatomy-blue) 40%); }
+.em-s-pole .iso-solid .iso-fill  { fill:color-mix(in srgb,var(--anatomy-paper) 60%,var(--anatomy-red)  40%); }
+.em-s-pole .iso-solid .iso-top   { fill:color-mix(in srgb,var(--anatomy-top)   60%,var(--anatomy-red)  40%); }
+
+/* orbit cursor */
+.iso-stage { cursor: grab; user-select: none; touch-action: none; }
+.iso-stage.em-dragging { cursor: grabbing; }
+
+/* component highlight */
+[data-comp] { transition: opacity .15s; }
+[data-comp].em-dim { opacity: .28; }
+[data-comp].em-lit { filter: drop-shadow(0 0 3px var(--anatomy-strong)); }
+
+/* info panel */
+#em-info {
+  position:absolute; bottom:60px; left:50%; transform:translateX(-50%);
+  background:var(--anatomy-shade-1); border:1px solid var(--anatomy-lo);
+  border-radius:8px; padding:10px 16px; min-width:220px; max-width:320px;
+  font-family:var(--anatomy-mono); font-size:11px; color:var(--anatomy-strong);
+  pointer-events:none; opacity:0; transition:opacity .2s;
+  box-shadow:0 4px 24px rgba(0,0,0,.35); z-index:10; text-align:center;
+}
+#em-info.em-visible { opacity:1; }
+#em-info .em-info-title { font-size:13px; font-weight:700; margin-bottom:4px; }
+#em-info .em-info-hint { font-size:9px; color:var(--anatomy-mid); margin-top:6px; }
+
+/* orbit indicator */
+#em-orbit-hint {
+  position:absolute; top:10px; right:14px;
+  font-family:var(--anatomy-mono); font-size:9px; color:var(--anatomy-mid);
+  opacity:.6; pointer-events:none;
+}
 `;
 
-// ── Live JS ────────────────────────────────────────────────────────────────────
+// ── Browser live script ────────────────────────────────────────────────────────
+// Serialise drawing functions so they can be called in the browser.
+// All kit functions are global (injected by kitScript()).
+const FNS = [
+  arcRing2D, drawPlate, drawStatorShell, drawNPole, drawSPole,
+  drawRotorCore, drawCommutator, drawOneBrush, drawBrushes,
+  drawShaft, drawBearings, drawPulley, drawTerminalBox, drawCrossSection,
+  figure,
+].map(f => f.toString()).join("\n\n");
+
+// Alias functions the page script uses by shorter names (kit globals use full names)
+const KIT_ALIASES = `
+const S = solidSvg, L2 = lineSvg;
+`;
+
+// Geometry constants needed by the draw functions
+const GEOM = `
+const MX=0,MY=0;
+const R_OUTER=28,R_INNER=23,R_MAGNET=19,R_ROTOR=15;
+const R_SHAFT=3.2,R_COMM=9.5,R_BEARING=7.5;
+const PLATE={x:-78,y:-78,w:156,d:156,r:10};
+const PLATE_H=12,FOOT_H=5;
+const Z_BOT=12,Z_TOP=92,H_MOTOR=80;
+const Z_SHAFT_TOP=122,Z_PULLEY=${Z_PULLEY};
+const R_AVG_MAG=${R_AVG_MAG};
+const Z_MID_MOTOR=${Z_MID_MOTOR};
+const BRUSH_BACK_Y=${BRUSH_BACK_Y};
+const BRUSH_FRONT_Y=${BRUSH_FRONT_Y};
+const WIDTH=${WIDTH},HEIGHT=${HEIGHT};
+`;
+
+const SCENE_PTS_SRC = `
+function sceneCorners(az) {
+  return [
+    ...boxCorners(PLATE, -PLATE_H - FOOT_H, 0),
+    [R_OUTER + 20, MY, Z_BOT + 15],[-R_OUTER - 15, MY, Z_BOT + 15],
+    [MX, R_OUTER + 15, Z_BOT + 15],[MX, -R_OUTER - 15, Z_BOT + 15],
+    [R_OUTER, R_OUTER, Z_SHAFT_TOP + 6],[-R_OUTER, -R_OUTER, Z_SHAFT_TOP + 6],
+  ];
+}
+function computeP(azimuth, elevation = 30) {
+  return fitProjection(sceneCorners(azimuth), WIDTH, HEIGHT, { pad: 36, azimuth, elevation });
+}
+`;
+
+const COMPONENT_INFO = `
+const COMP_INFO = {
+  "plate":         { title:"Placa base", desc:"Chapa de acero atornillada al bastidor. Soporta el peso del motor y absorbe las vibraciones." },
+  "stator":        { title:"Carcasa del estátor", desc:"Cilindro de hierro fundido. Cierra el circuito magnético y protege las partes internas." },
+  "n-pole":        { title:"Polo Norte (imán N)", desc:"Imán permanente: el campo magnético sale del polo N hacia el interior del entrehierro, atraviesa el bobinado y regresa por el polo S." },
+  "s-pole":        { title:"Polo Sur (imán S)", desc:"El campo magnético entra al polo S. La interacción entre el campo del estátor y la corriente del rotor crea el torque." },
+  "rotor":         { title:"Rotor (armadura)", desc:"Núcleo laminado de acero silicio. Las láminas finas reducen las corrientes parásitas de Foucault y la pérdida de hierro." },
+  "commutator":    { title:"Conmutador", desc:"Cilindro de láminas de cobre separadas por mica. Invierte automáticamente la corriente en el bobinado cada media vuelta, manteniendo el torque siempre en el mismo sentido." },
+  "brushes":       { title:"Escobillas de grafito", desc:"Contacto deslizante fijo. Llevan la corriente del circuito externo al conmutador giratorio. El grafito es autolubricante y tiene baja resistencia de contacto." },
+  "shaft":         { title:"Eje", desc:"Acero templado. Transmite el torque mecánico al exterior. La ranura del chavetero permite fijar poleas o engranajes sin que resbalen." },
+  "bearings":      { title:"Rodamientos", desc:"Rodamientos de bolas sellados. Soportan la carga radial del eje y permiten la rotación con fricción mínima (~0.001 de resistencia)." },
+  "pulley":        { title:"Polea de salida", desc:"Polea acanalada para correa trapezoidal. Transmite la potencia mecánica al equipo accionado con relación de transmisión ajustable." },
+  "terminal-box":  { title:"Caja de bornes", desc:"Conexión eléctrica. Terminal (+): corriente de entrada. Terminal (−): retorno. Invirtiendo la polaridad se invierte el sentido de giro." },
+  "cross-section": { title:"Corte transversal", desc:"Sección A-A en la cima del motor. Muestra la posición de los imanes, el entrehierro y los conductores del bobinado en cada instante." },
+};
+`;
+
 const live = `
-const RPM_BASE  = 1200;
-const TORQUE_MN = 15;
-let   rpm       = RPM_BASE;
-let   dir       = 1;         // +1 or -1
-let   paused    = false;
-let   prevTs    = null;
-let   angle     = 0;         // radians, rotor angle
+${GEOM}
+${KIT_ALIASES}
+${SCENE_PTS_SRC}
+${FNS}
+${COMPONENT_INFO}
 
-const rotorGroup  = document.querySelector(".em-rotor-group");
-const slots       = Array.from(document.querySelectorAll(".em-slot"));
-const readoutEl   = document.querySelector("[data-readout]");
-const still       = matchMedia("(prefers-reduced-motion: reduce)");
+// ── State ──────────────────────────────────────────────────────────────────────
+const RPM_BASE  = 1200, TORQUE_MN = 15;
+let   rpm = RPM_BASE, dir = 1, angle = 0, prevTs = null;
+let   azimuth = 44, elevation = 30;
+let   P = computeP(azimuth, elevation);
 
-// Click to toggle direction
-document.querySelector(".iso-stage").addEventListener("click", () => {
-  dir = -dir;
-});
+// ── Helpers ────────────────────────────────────────────────────────────────────
+const stage      = document.querySelector(".iso-stage");
+const readoutEl  = document.querySelector("[data-readout]");
+const infoEl     = document.getElementById("em-info");
+
+function allComps() { return stage ? stage.querySelectorAll("[data-comp]") : []; }
+
+function applyRotorAngle(deg) {
+  const rg = stage && stage.querySelector(".em-rotor-group");
+  if (rg) rg.setAttribute("transform", "rotate(" + deg.toFixed(2) + ")");
+}
+
+function energiseSlots() {
+  const slots = stage ? stage.querySelectorAll(".em-slot") : [];
+  const normAngle = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  for (let i = 0; i < 3; i++) {
+    const a = ((normAngle + (i / 3) * Math.PI * 2) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+    const lit = (a < Math.PI / 3) || (a > 5 * Math.PI / 3) ||
+                (a > 2 * Math.PI / 3 && a < 4 * Math.PI / 3);
+    if (slots[i]) slots[i].classList.toggle("em-energised", lit);
+  }
+}
 
 function updateReadout() {
   const power = (rpm * TORQUE_MN * Math.PI / 30 / 1000).toFixed(2);
@@ -378,42 +446,150 @@ function updateReadout() {
       : rpm + " rpm CW · " + TORQUE_MN + " mN·m";
 }
 
+// ── Re-render on orbit ─────────────────────────────────────────────────────────
+function rerender() {
+  P = computeP(azimuth, elevation);
+  if (!stage) return;
+  const svg = figure(P);
+  stage.innerHTML = svg;
+  applyRotorAngle(angle * 180 / Math.PI);
+  energiseSlots();
+  reattachCompListeners();
+}
+
+// ── Orbit drag ─────────────────────────────────────────────────────────────────
+let dragState = null;
+function onDragStart(e) {
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  dragState = { x: clientX, y: clientY, az: azimuth, el: elevation };
+  if (stage) stage.classList.add("em-dragging");
+  e.preventDefault();
+}
+function onDragMove(e) {
+  if (!dragState) return;
+  const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+  const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+  const dx = clientX - dragState.x;
+  const dy = clientY - dragState.y;
+  azimuth   = dragState.az - dx * 0.5;
+  elevation = Math.max(10, Math.min(60, dragState.el + dy * 0.3));
+  rerender();
+  e.preventDefault();
+}
+function onDragEnd() {
+  dragState = null;
+  if (stage) stage.classList.remove("em-dragging");
+}
+
+if (stage) {
+  stage.addEventListener("mousedown",  onDragStart, { passive: false });
+  stage.addEventListener("touchstart", onDragStart, { passive: false });
+}
+document.addEventListener("mousemove",  onDragMove,  { passive: false });
+document.addEventListener("touchmove",  onDragMove,  { passive: false });
+document.addEventListener("mouseup",    onDragEnd);
+document.addEventListener("touchend",   onDragEnd);
+
+// ── Component click/hover ──────────────────────────────────────────────────────
+let hoveredComp = null;
+
+function showInfo(comp) {
+  const info = COMP_INFO[comp];
+  if (!info || !infoEl) return;
+  infoEl.innerHTML =
+    '<div class="em-info-title">' + info.title + '</div>' +
+    '<div>' + info.desc + '</div>' +
+    '<div class="em-info-hint">Clic para anclar · clic fuera para cerrar</div>';
+  infoEl.classList.add("em-visible");
+}
+
+function hideInfo() {
+  if (infoEl) infoEl.classList.remove("em-visible");
+}
+
+let pinnedComp = null;
+
+function highlightComp(comp) {
+  allComps().forEach(el => {
+    const c = el.getAttribute("data-comp");
+    el.classList.toggle("em-lit", c === comp);
+    el.classList.toggle("em-dim", c !== comp);
+  });
+}
+
+function clearHighlight() {
+  allComps().forEach(el => {
+    el.classList.remove("em-lit", "em-dim");
+  });
+}
+
+function reattachCompListeners() {
+  allComps().forEach(el => {
+    el.addEventListener("mouseenter", () => {
+      if (pinnedComp) return;
+      hoveredComp = el.getAttribute("data-comp");
+      highlightComp(hoveredComp);
+      showInfo(hoveredComp);
+    });
+    el.addEventListener("mouseleave", () => {
+      if (pinnedComp) return;
+      hoveredComp = null;
+      clearHighlight();
+      hideInfo();
+    });
+    el.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const comp = el.getAttribute("data-comp");
+      if (pinnedComp === comp) {
+        pinnedComp = null;
+        clearHighlight();
+        hideInfo();
+      } else {
+        pinnedComp = comp;
+        highlightComp(comp);
+        showInfo(comp);
+      }
+    });
+  });
+}
+
+// Click on stage background clears pin
+if (stage) {
+  stage.addEventListener("click", (e) => {
+    if (!e.target.closest("[data-comp]")) {
+      pinnedComp = null;
+      clearHighlight();
+      hideInfo();
+    }
+  });
+}
+
+reattachCompListeners();
+
+// ── Animation loop ─────────────────────────────────────────────────────────────
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+
 function frame(ts) {
-  if (prevTs !== null && !still.matches) {
+  if (prevTs !== null && !still.matches && !dragState) {
     const dt = Math.min((ts - prevTs) / 1000, 0.05);
     angle += dir * (rpm / 60) * 2 * Math.PI * dt;
   }
   prevTs = ts;
-
-  if (rotorGroup) {
-    // Rotate the cross-section rotor group.
-    // topMatrix maps SVG x→world-x, y→world-y, so a plain SVG rotate() works.
-    const deg = (angle * 180 / Math.PI) % 360;
-    rotorGroup.setAttribute("transform", "rotate(" + deg.toFixed(2) + ")");
-  }
-
-  // Highlight the two slots nearest the N/S poles (commutation logic).
-  // N pole is at angle 0 (x>0 half). The energised coil is the one with its
-  // conductors inside the N and S pole arcs respectively.
-  // With 3 slots at 120° apart, one slot pair carries current at any moment.
-  const normAngle = ((angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-  // Find which two slots are in the pole regions (0° and 180° ± 60°)
-  for (let i = 0; i < 3; i++) {
-    const slotAngle = normAngle + (i / 3) * Math.PI * 2;
-    const a = ((slotAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
-    // Energised when slot is in N-pole region (−π/2 to +π/2) or S-pole (π/2 to 3π/2)
-    // The active pair is whichever two are straddling the brushes (at ±y axis, 0° and 180°)
-    const nearBrush = (a < Math.PI / 3) || (a > 5 * Math.PI / 3) ||
-                      (a > 2 * Math.PI / 3 && a < 4 * Math.PI / 3);
-    if (slots[i]) slots[i].classList.toggle("em-energised", nearBrush);
-  }
-
+  applyRotorAngle(angle * 180 / Math.PI);
+  energiseSlots();
   updateReadout();
   if (!still.matches) requestAnimationFrame(frame);
 }
 
 if (!still.matches) requestAnimationFrame(frame);
 else { updateReadout(); }
+`;
+
+// ── Info panel + orbit hint HTML ──────────────────────────────────────────────
+const extraHtml = `
+<div id="em-info" role="tooltip" aria-live="polite"></div>
+<div id="em-orbit-hint">↔ Arrastra para girar</div>
 `;
 
 const html = k.pageHtml({
@@ -423,14 +599,13 @@ const html = k.pageHtml({
   body: k.plateHtml({
     fig: "AN-006",
     title: "Motor eléctrico DC",
-    hint: "Haz clic para invertir el giro",
+    hint: "Arrastra para girar · clic en componente para más info",
     readout: "1200 rpm · 15 mN·m · 1.88 W",
     caption:
-      "Motor de corriente continua con escobillas. Los magnetos permanentes N/S crean " +
-      "un campo radial; la corriente en el bobinado genera una fuerza tangencial. " +
+      "Motor de corriente continua con escobillas. Campo radial de los imanes N/S. " +
       "El conmutador invierte la corriente cada media vuelta para mantener el torque.",
     body: svg,
-  }),
+  }).replace("</figure>", extraHtml + "</figure>"),
   script: `<style>${EM_CSS}</style>\n` + kitScript() + live,
 });
 
